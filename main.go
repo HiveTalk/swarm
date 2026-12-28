@@ -105,6 +105,38 @@ func dashboardCookieSecure() bool {
 	return os.Getenv("DOCKER_ENV") == "true"
 }
 
+// normalizeNostrAuthToken converts a base64url(-nopad) "Nostr" auth token to
+// standard padded base64. BUD-11 mandates URL-safe base64, while older clients
+// and some servers send standard base64 — this accepts both forms and emits
+// the form StdEncoding decoders expect. Returns the input unchanged when
+// already standard base64.
+func normalizeNostrAuthToken(tok string) string {
+	std := strings.NewReplacer("-", "+", "_", "/").Replace(tok)
+	if m := len(std) % 4; m != 0 {
+		std += strings.Repeat("=", 4-m)
+	}
+	return std
+}
+
+// authNormalizeMiddleware rewrites inbound "Nostr" Authorization tokens from
+// base64url(-nopad) to standard base64 so downstream decoders — including the
+// khatru blossom library's readAuthorization, which only understands standard
+// base64 — accept both encodings. The decoded bytes are identical: the charset
+// mapping is bijective and the event fields are untouched.
+func authNormalizeMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Nostr ")
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if normalized := normalizeNostrAuthToken(token); normalized != token {
+			r.Header.Set("Authorization", "Nostr "+normalized)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // verifyNIP98Request validates a NIP-98 "Authorization: Nostr <base64-event>"
 // header and returns the signer's pubkey. The signed kind-27235 event must be
 // fresh, bound to this request's method and URL path, and carry a payload hash
@@ -120,7 +152,7 @@ func verifyNIP98Request(r *http.Request) (string, error) {
 		return "", fmt.Errorf("missing or malformed NIP-98 Authorization header")
 	}
 
-	eventJSON, err := base64.StdEncoding.DecodeString(authHeader[len(prefix):])
+	eventJSON, err := base64.StdEncoding.DecodeString(normalizeNostrAuthToken(authHeader[len(prefix):]))
 	if err != nil {
 		return "", fmt.Errorf("invalid base64 token: %w", err)
 	}
@@ -428,7 +460,7 @@ func main() {
 		// Configure HTTP server with timeouts suitable for large file uploads
 		server := &http.Server{
 			Addr:              ":" + config.RelayPort,
-			Handler:           relay,
+			Handler:           authNormalizeMiddleware(relay),
 			ReadTimeout:       15 * time.Minute, // Increased to 15 minutes for very large files
 			WriteTimeout:      15 * time.Minute, // Increased to 15 minutes
 			IdleTimeout:       5 * time.Minute,  // Increased idle timeout
@@ -528,7 +560,9 @@ func main() {
 		// Check for configurable size limit
 		maxSize := config.MaxUploadSizeMB * 1024 * 1024
 		if size > maxSize {
-			return true, fmt.Sprintf("file size exceeds %dMB limit", config.MaxUploadSizeMB), 413
+			reason := fmt.Sprintf("file size exceeds %dMB limit", config.MaxUploadSizeMB)
+			log.Printf("Blossom upload rejected: pubkey=%s size=%d ext=%q reason=%q", event.PubKey, size, ext, reason)
+			return true, reason, 413
 		}
 
 		for _, pubkey := range data.Names {
@@ -537,6 +571,7 @@ func main() {
 			}
 		}
 
+		log.Printf("Blossom upload rejected: pubkey=%s size=%d ext=%q reason=%q", event.PubKey, size, ext, "you are not part of the team")
 		return true, "you are not part of the team", 403
 	})
 
@@ -742,7 +777,7 @@ func main() {
 	// Configure HTTP server with timeouts suitable for large file uploads
 	server := &http.Server{
 		Addr:              ":" + config.RelayPort,
-		Handler:           relay,
+		Handler:           blossomUploadCompatibility(authNormalizeMiddleware(relay)),
 		ReadTimeout:       15 * time.Minute, // Increased to 15 minutes for very large files
 		WriteTimeout:      15 * time.Minute, // Increased to 15 minutes
 		IdleTimeout:       5 * time.Minute,  // Increased idle timeout
