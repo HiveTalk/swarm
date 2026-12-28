@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"net/http"
 	"strings"
 )
@@ -56,6 +57,7 @@ func (w *blossomUploadStatusWriter) WriteHeader(status int) {
 	}
 	if !w.wroteHeader {
 		w.wroteHeader = true
+		logBlossomUploadOutcome(w.method, status, w.Header().Get("X-Reason"))
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
@@ -65,4 +67,11 @@ func (w *blossomUploadStatusWriter) Write(body []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(body)
+}
+
+func logBlossomUploadOutcome(method string, status int, reason string) {
+	if method != http.MethodPut && status < http.StatusBadRequest {
+		return
+	}
+	log.Printf("Blossom upload response: method=%s status=%d reason=%q", method, status, reason)
 }
