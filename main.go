@@ -528,7 +528,9 @@ func main() {
 		// Check for configurable size limit
 		maxSize := config.MaxUploadSizeMB * 1024 * 1024
 		if size > maxSize {
-			return true, fmt.Sprintf("file size exceeds %dMB limit", config.MaxUploadSizeMB), 413
+			reason := fmt.Sprintf("file size exceeds %dMB limit", config.MaxUploadSizeMB)
+			log.Printf("Blossom upload rejected: pubkey=%s size=%d ext=%q reason=%q", event.PubKey, size, ext, reason)
+			return true, reason, 413
 		}
 
 		for _, pubkey := range data.Names {
@@ -537,6 +539,7 @@ func main() {
 			}
 		}
 
+		log.Printf("Blossom upload rejected: pubkey=%s size=%d ext=%q reason=%q", event.PubKey, size, ext, "you are not part of the team")
 		return true, "you are not part of the team", 403
 	})
 
@@ -742,7 +745,7 @@ func main() {
 	// Configure HTTP server with timeouts suitable for large file uploads
 	server := &http.Server{
 		Addr:              ":" + config.RelayPort,
-		Handler:           relay,
+		Handler:           blossomUploadCompatibility(relay),
 		ReadTimeout:       15 * time.Minute, // Increased to 15 minutes for very large files
 		WriteTimeout:      15 * time.Minute, // Increased to 15 minutes
 		IdleTimeout:       5 * time.Minute,  // Increased idle timeout
