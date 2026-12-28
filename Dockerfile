@@ -29,7 +29,7 @@ LABEL "language"="go"
 WORKDIR /app
 
 # Install runtime dependencies (CA certs for HTTPS, timezone data, backup tools)
-RUN apk add --no-cache ca-certificates tzdata tar curl
+RUN apk add --no-cache --upgrade busybox busybox-binsh ssl_client ca-certificates tzdata tar curl
 
 # Copy binary from builder
 COPY --from=go-builder /app/swarm /app/swarm
