@@ -103,7 +103,7 @@ Swarm includes comprehensive rate limiting and spam protection:
 
 Set `BLOSSOM_ENABLED=true` to enable Blossom blob storage. Uploads are restricted to pubkeys listed in the team's `nostr.json`; public posting permissions do not apply to media uploads. `MAX_UPLOAD_SIZE_MB` controls the maximum accepted upload size (default: 200 MB), and `STORAGE_BACKEND` selects local filesystem or S3-compatible storage.
 
-`BLOSSOM_URL` should be the public base URL clients use to reach the server (for example, `https://media.example.com`), not the `/upload` path. Blob URLs are constructed by appending the blob hash to this base URL.
+`BLOSSOM_URL` should be the public base URL clients use to reach the server (for example, `https://media.example.com`), not the `/upload` path. The server constructs blob URLs from this base URL, the blob hash, and any detected file extension.
 
 ### Upload authorization
 
@@ -125,13 +125,13 @@ The signed event must be unexpired and satisfy the Blossom upload requirements, 
 | `HEAD /upload` | Performs the Blossom upload authorization check without storing a blob |
 | Successful `PUT /upload` | Stores the request body by SHA-256 hash and returns `200` with a JSON blob descriptor |
 | `401` | Missing, malformed, expired, or otherwise invalid authorization |
-| `403` | Valid authorization, but the signer is not a team member |
+| `403` | The token is valid but not authorized for upload, most commonly because the signer is not a team member |
 | `413` | File exceeds `MAX_UPLOAD_SIZE_MB` |
 | `405` | Unsupported method; the response includes `Allow` and `X-Reason` headers explaining that uploads use `PUT /upload` |
 
 ### Command-line upload smoke test
 
-The repository includes a small helper that signs a correct BUD-11 authorization event and uploads a file:
+The repository includes a small helper that signs a Blossom upload authorization event, sends it with the BUD-11 token encoding, and uploads a file:
 
 ```bash
 go run setup/blossom-upload.go --prompt-sec https://your-server.example /path/to/file
