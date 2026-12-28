@@ -19,6 +19,8 @@ Additional features we added for production use:
    - Configure `TRUSTED_CLIENT_NAME` and `TRUSTED_CLIENT_KINDS` for special client access
    - Events from trusted clients bypass normal restrictions for specified kinds
 - **Blossom Media Server**
+   - BUD-11-compatible upload authorization, including base64url tokens without padding
+   - Upload endpoint discovery and clear status responses for `/upload`
    - Added read and write timeouts
    - Prevent slow header attacks, max header size
    - Max size upload configuration
@@ -44,17 +46,19 @@ Additional features we added for production use:
 - [Prerequisites](#prerequisites)
 - [Access Control System](#access-control-system)
 - [Rate Limiting & Security](#rate-limiting--security)
+- [Blossom Media Server](#blossom-media-server)
 - [Setting Environment Variables](#setting-environment-variables)
 - [Compiling the Application](#compiling-the-application)
-- [Running the Application as a Service](#running-the-application-as-a-service)
 - [Running Docker](#running-docker)
+- [Running the Application as a Service](#running-the-application-as-a-service)
+- [Development and Verification](#development-and-verification)
 
 
 ## Prerequisites
 
 - A Linux-based operating system
-- Go installed on your system
-- A Webserver (like nginx) if blossom is enabled
+- A Go toolchain matching the version in `.go-version`
+- A web server (like nginx) if Blossom is enabled
 
 ## Access Control System
 
@@ -94,6 +98,70 @@ Swarm includes comprehensive rate limiting and spam protection:
 - Team members bypass pubkey rate limits
 - Ensures team operations are never throttled
 - Maintains relay performance for authorized users
+
+## Blossom Media Server
+
+Set `BLOSSOM_ENABLED=true` to enable Blossom blob storage. Uploads are restricted to pubkeys listed in the team's `nostr.json`; public posting permissions do not apply to media uploads. `MAX_UPLOAD_SIZE_MB` controls the maximum accepted upload size (default: 200 MB), and `STORAGE_BACKEND` selects local filesystem or S3-compatible storage.
+
+`BLOSSOM_URL` should be the public base URL clients use to reach the server (for example, `https://media.example.com`), not the `/upload` path. Blob URLs are constructed by appending the blob hash to this base URL.
+
+### Upload authorization
+
+Blossom clients authenticate uploads with a signed kind-24242 authorization event sent in the header:
+
+```text
+Authorization: Nostr <base64url-encoded-event>
+```
+
+BUD-11 requires the token to use base64url encoding without padding. Swarm accepts that encoding as well as padded base64url and legacy standard base64 tokens; padding and alphabet differences are normalized internally before validation. New clients should use the BUD-11 encoding.
+
+The signed event must be unexpired and satisfy the Blossom upload requirements, including the upload action tag and the hex SHA-256 hash of the request body. A valid signature is not sufficient by itself: the signer must also be a team member.
+
+### `/upload` behavior
+
+| Request or response | Behavior |
+| --- | --- |
+| `OPTIONS /upload` | Returns `204` with `Allow: HEAD, PUT, OPTIONS` and CORS headers so clients can discover upload support |
+| `HEAD /upload` | Performs the Blossom upload authorization check without storing a blob |
+| Successful `PUT /upload` | Stores the request body by SHA-256 hash and returns `200` with a JSON blob descriptor |
+| `401` | Missing, malformed, expired, or otherwise invalid authorization |
+| `403` | Valid authorization, but the signer is not a team member |
+| `413` | File exceeds `MAX_UPLOAD_SIZE_MB` |
+| `405` | Unsupported method; the response includes `Allow` and `X-Reason` headers explaining that uploads use `PUT /upload` |
+
+### Command-line upload smoke test
+
+The repository includes a small helper that signs a correct BUD-11 authorization event and uploads a file:
+
+```bash
+go run setup/blossom-upload.go --prompt-sec https://your-server.example /path/to/file
+```
+
+Use the private key for a team-member pubkey when prompted. Do not commit or paste private keys into shell history, files, or issue reports.
+
+### Troubleshooting uploads
+
+If a client reports that uploads are unsupported, verify endpoint discovery first:
+
+```bash
+curl -i -X OPTIONS https://your-server.example/upload
+```
+
+The response should be `204` and include `Allow: HEAD, PUT, OPTIONS`.
+
+The server logs a non-secret diagnostic line for upload attempts:
+
+```text
+Blossom upload response: method=PUT status=200 reason=""
+```
+
+For a systemd deployment, inspect recent upload diagnostics with:
+
+```bash
+journalctl -u swarm-relay.service -n 200 --no-pager | grep 'Blossom upload'
+```
+
+The `Blossom upload response` line records method, status, and reason. Rejections can also include a separate `Blossom upload rejected` line with the signer pubkey, size, and extension. These diagnostics do not record authorization tokens or file contents.
 
 ## Setting Environment Variables
 
@@ -188,12 +256,14 @@ For a complete list of all environment variables, see [ENV_VARIABLES.md](ENV_VAR
 
 2. Build the application:
 
+   ```bash
+   go build -o swarm
+   ```
 
-## 🚀 Quick Setup
+## Quick Start
 
 ```bash
-# Build and run the Go server
-go build -o swarm
+# Run the Go server
 ./swarm
 ```
 
@@ -259,20 +329,20 @@ docker compose --env-file .env.production up -d
 1. Create a systemd service file:
 
    ```bash
-   sudo nano /etc/systemd/system/team-relay.service
+   sudo nano /etc/systemd/system/swarm-relay.service
    ```
 
 2. Add the following content to the service file: (update paths and usernames as needed)
 
    ```ini
    [Unit]
-   Description=Team Relay
+   Description=Swarm Relay
    After=network.target
 
    [Service]
-   ExecStart=/path/to/yourappname
-   WorkingDirectory=/path/to/team-relay
-   EnvironmentFile=/path/to/team-relay/.env
+   ExecStart=/path/to/swarm/swarm
+   WorkingDirectory=/path/to/swarm
+   EnvironmentFile=/path/to/swarm/.env
    Restart=always
    User=ubuntu
 
@@ -289,15 +359,31 @@ docker compose --env-file .env.production up -d
 4. Enable and start the service:
 
    ```bash
-   sudo systemctl enable team-relay
-   sudo systemctl start team-relay
+   sudo systemctl enable swarm-relay
+   sudo systemctl start swarm-relay
    ```
 
 5. Check the status of the service:
 
    ```bash
-   sudo systemctl status team-relay
+   sudo systemctl status swarm-relay
    ```
+
+## Development and Verification
+
+Use the Go version recorded in `.go-version`. The `.go-version` file, the `toolchain` directive in `go.mod`, and the Go builder image in `Dockerfile` are intentionally kept synchronized because CI verifies that they match.
+
+Before pushing code changes, run the same core checks used by the repository:
+
+```bash
+test -z "$(gofmt -l .)"
+python3 -m unittest discover -s test/workflows -v
+go vet ./...
+go test -race ./...
+go build ./...
+```
+
+Container changes should be built locally and scanned with the repository's configured vulnerability-scanning workflow before release. Production promotion is manual; a successful staging build does not deploy production by itself.
 
 ## Conclusion
 
