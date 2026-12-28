@@ -1,8 +1,8 @@
 # Swarm: Nostr Team Relay Software
 
-This relay software provides a Nostr relay to a team.  This is a fork of the bitvora [team-relay](https://github.com/bitvora/team-relay) with  modifications for Swarm.hivetalk.org 
+This relay software provides a Nostr relay for a team. It is a fork of the bitvora [team-relay](https://github.com/bitvora/team-relay) with modifications for Swarm.hivetalk.org.
 
-In the .env file, the team domain is used to reject non team members, only members in nostr.json are allowed for the specified team domain.
+Team membership is determined from `nostr.json`. Member-only event kinds and Blossom media uploads are restricted to team members, while selected event kinds can optionally be opened to public users through `PUBLIC_ALLOWED_KINDS`.
 
 Additional features we added for production use:
 - **Enhanced Access Control System**
@@ -58,7 +58,7 @@ Additional features we added for production use:
 
 - A Linux-based operating system
 - A Go toolchain matching the version in `.go-version`
-- A web server (like nginx) if Blossom is enabled
+- A reverse proxy such as nginx for production TLS and hostname routing
 
 ## Access Control System
 
@@ -383,7 +383,7 @@ go test -race ./...
 go build ./...
 ```
 
-Container changes should be built locally and scanned with the repository's configured vulnerability-scanning workflow before release. Production promotion is manual; a successful staging build does not deploy production by itself.
+Container changes should be built locally and scanned with the repository's configured vulnerability-scanning workflow before release; the security workflow includes Go dependency scanning, npm audit, and Trivy container scanning. Production promotion is manual; a successful staging build does not deploy production by itself.
 
 ## Conclusion
 
