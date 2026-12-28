@@ -6,6 +6,6 @@
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
-    "nostr-tools": "2.26.1"
+    "nostr-tools": "2.27.0"
   }
 }
