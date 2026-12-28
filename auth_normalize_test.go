@@ -80,3 +80,53 @@ func TestAuthNormalizeMiddleware(t *testing.T) {
 		t.Fatalf("non-nostr header modified: got %q", seenAuth)
 	}
 }
+
+func TestComposedUploadMiddlewareAcceptsStandardAndBase64URL(t *testing.T) {
+	eventJSON := []byte(testEventJSON)
+	encodings := map[string]func([]byte) string{
+		"standard-base64":  base64.StdEncoding.EncodeToString,
+		"base64url-no-pad": base64.RawURLEncoding.EncodeToString,
+		"base64url-padded": base64.URLEncoding.EncodeToString,
+		"standard-no-pad":  base64.RawStdEncoding.EncodeToString,
+	}
+
+	for name, encode := range encodings {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			downstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Nostr ")
+				if !ok {
+					t.Error("downstream did not receive a Nostr authorization token")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				decoded, err := base64.StdEncoding.DecodeString(token)
+				if err != nil {
+					t.Errorf("downstream could not decode normalized token: %v", err)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if string(decoded) != string(eventJSON) {
+					t.Error("normalized token decoded to different event bytes")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+
+			handler := blossomUploadCompatibility(authNormalizeMiddleware(downstream))
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, "/upload", nil)
+			req.Header.Set("Authorization", "Nostr "+encode(eventJSON))
+			handler.ServeHTTP(recorder, req)
+
+			if !called {
+				t.Fatal("request did not reach the downstream upload handler")
+			}
+			if recorder.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
+			}
+		})
+	}
+}
